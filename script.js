@@ -1,7 +1,10 @@
+const SUPABASE_URL = "https://YOUR-PROJECT-ID.supabase.co";
+const SUPABASE_ANON_KEY = "YOUR-ANON-KEY";
+
 const STORAGE_KEYS = {
-  users: "tls_users",
   session: "tls_current_user",
-  recordsPrefix: "tls_records_"
+  usersCache: "tls_users_cache",
+  recordsCachePrefix: "tls_records_cache_"
 };
 
 const LATE_HOUR = 8;
@@ -44,7 +47,14 @@ let cameraStream = null;
 let faceVerifiedForCheckIn = false;
 let deferredInstallPrompt = null;
 
-// ฟังก์ชันอ่าน/เขียน localStorage แบบปลอดภัย
+function isCloudConfigured() {
+  return (
+    SUPABASE_URL.startsWith("https://") &&
+    !SUPABASE_URL.includes("YOUR-PROJECT-ID") &&
+    !SUPABASE_ANON_KEY.includes("YOUR-ANON-KEY")
+  );
+}
+
 function readStorage(key, fallbackValue) {
   try {
     const raw = localStorage.getItem(key);
@@ -65,13 +75,8 @@ function writeStorage(key, value) {
   }
 }
 
-function getUsers() {
-  const users = readStorage(STORAGE_KEYS.users, []);
-  return Array.isArray(users) ? users : [];
-}
-
-function saveUsers(users) {
-  return writeStorage(STORAGE_KEYS.users, users);
+function normalizeEmpId(empId) {
+  return String(empId || "").trim().toUpperCase();
 }
 
 function getCurrentUser() {
@@ -86,21 +91,96 @@ function clearCurrentUser() {
   localStorage.removeItem(STORAGE_KEYS.session);
 }
 
-function normalizeEmpId(empId) {
-  return String(empId || "").trim().toUpperCase();
+async function sbRequest(path, options = {}) {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
+    ...options,
+    headers: {
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+      "Content-Type": "application/json",
+      ...(options.headers || {})
+    }
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  if (res.status === 204) return null;
+  return res.json();
 }
 
-function getRecordsKey(empId) {
-  return `${STORAGE_KEYS.recordsPrefix}${normalizeEmpId(empId)}`;
+async function findEmployee(empId) {
+  const normalized = normalizeEmpId(empId);
+  if (isCloudConfigured()) {
+    const rows = await sbRequest(
+      `employees?emp_id=eq.${encodeURIComponent(normalized)}&select=emp_id,full_name,password`
+    );
+    return rows && rows.length ? rows[0] : null;
+  }
+  const cache = readStorage(STORAGE_KEYS.usersCache, []);
+  return cache.find((u) => normalizeEmpId(u.emp_id) === normalized) || null;
 }
 
-function getUserRecords(empId) {
-  const records = readStorage(getRecordsKey(empId), []);
-  return Array.isArray(records) ? records : [];
+async function createEmployee(user) {
+  if (isCloudConfigured()) {
+    await sbRequest("employees", {
+      method: "POST",
+      headers: { Prefer: "return=representation" },
+      body: JSON.stringify([user])
+    });
+  }
+  const cache = readStorage(STORAGE_KEYS.usersCache, []);
+  if (!cache.some((u) => normalizeEmpId(u.emp_id) === normalizeEmpId(user.emp_id))) {
+    cache.push(user);
+    writeStorage(STORAGE_KEYS.usersCache, cache);
+  }
 }
 
-function saveUserRecords(empId, records) {
-  return writeStorage(getRecordsKey(empId), records);
+async function fetchUserRecords(empId) {
+  const normalized = normalizeEmpId(empId);
+  const cacheKey = `${STORAGE_KEYS.recordsCachePrefix}${normalized}`;
+
+  if (isCloudConfigured()) {
+    const rows = await sbRequest(
+      `attendance_records?emp_id=eq.${encodeURIComponent(normalized)}&order=created_at.desc`
+    );
+    const mapped = (rows || []).map((r) => ({
+      date: r.record_date,
+      type: r.record_type,
+      detail: r.detail,
+      statusLabel: r.status_label,
+      statusClass: r.status_class
+    }));
+    writeStorage(cacheKey, mapped);
+    return mapped;
+  }
+  return readStorage(cacheKey, []);
+}
+
+async function insertUserRecord(empId, record) {
+  const normalized = normalizeEmpId(empId);
+  const cacheKey = `${STORAGE_KEYS.recordsCachePrefix}${normalized}`;
+
+  if (isCloudConfigured()) {
+    await sbRequest("attendance_records", {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify([
+        {
+          emp_id: normalized,
+          record_date: record.date,
+          record_type: record.type,
+          detail: record.detail,
+          status_label: record.statusLabel,
+          status_class: record.statusClass
+        }
+      ])
+    });
+  }
+
+  const cached = readStorage(cacheKey, []);
+  cached.unshift(record);
+  writeStorage(cacheKey, cached);
 }
 
 function setAuthFeedback(message, type) {
@@ -234,12 +314,19 @@ function isLateCheckIn(date) {
   return date.getHours() * 60 + date.getMinutes() > LATE_HOUR * 60 + LATE_MINUTE;
 }
 
-function renderRecords() {
+async function renderRecords() {
   const user = getCurrentUser();
   if (!user) return;
-  const records = getUserRecords(user.empId);
-  historyBody.innerHTML = "";
 
+  let records = [];
+  try {
+    records = await fetchUserRecords(user.empId);
+  } catch {
+    setActionFeedback("ซิงค์ข้อมูลจากเซิร์ฟเวอร์ไม่สำเร็จ กำลังแสดงข้อมูลสำรองในเครื่อง", "is-warning");
+    records = readStorage(`${STORAGE_KEYS.recordsCachePrefix}${normalizeEmpId(user.empId)}`, []);
+  }
+
+  historyBody.innerHTML = "";
   records.forEach((item) => {
     const row = document.createElement("tr");
     const c1 = document.createElement("td");
@@ -261,13 +348,15 @@ function renderRecords() {
   emptyStateEl.classList.toggle("hidden", records.length > 0);
 }
 
-function addRecord(record) {
+async function addRecord(record) {
   const user = getCurrentUser();
   if (!user) return;
-  const records = getUserRecords(user.empId);
-  records.unshift(record);
-  saveUserRecords(user.empId, records);
-  renderRecords();
+  try {
+    await insertUserRecord(user.empId, record);
+    await renderRecords();
+  } catch {
+    setActionFeedback("บันทึกขึ้นฐานข้อมูลไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่ออินเทอร์เน็ต", "is-error");
+  }
 }
 
 function showApp(user) {
@@ -276,7 +365,12 @@ function showApp(user) {
   displayEmployeeName.textContent = user.fullName;
   displayEmployeeId.textContent = `รหัส: ${user.empId}`;
   resetFaceVerification();
-  setActionFeedback("กรุณาสแกนหน้าก่อนกดลงเวลาเข้างาน", "");
+  setActionFeedback(
+    isCloudConfigured()
+      ? "เชื่อมต่อฐานข้อมูลแล้ว — ข้อมูลซิงค์ข้ามอุปกรณ์"
+      : "ยังไม่ได้ใส่ค่า Supabase — ข้อมูลอยู่เฉพาะในเครื่องนี้",
+    ""
+  );
   renderRecords();
   updateClock();
   if (clockInterval) clearInterval(clockInterval);
@@ -299,7 +393,7 @@ function showAuth() {
 tabLogin.addEventListener("click", () => switchAuthTab("login"));
 tabRegister.addEventListener("click", () => switchAuthTab("register"));
 
-registerForm.addEventListener("submit", (event) => {
+registerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const empId = normalizeEmpId(document.getElementById("regEmpId").value);
   const fullName = document.getElementById("regFullName").value.trim();
@@ -310,56 +404,47 @@ registerForm.addEventListener("submit", (event) => {
     return;
   }
 
-  const users = getUsers();
-  if (users.some((u) => normalizeEmpId(u.empId) === empId)) {
-    setAuthFeedback("รหัสพนักงานนี้ถูกใช้งานแล้วในอุปกรณ์นี้", "error");
-    return;
+  try {
+    const existing = await findEmployee(empId);
+    if (existing) {
+      setAuthFeedback("รหัสพนักงานนี้ถูกใช้งานแล้ว", "error");
+      return;
+    }
+
+    await createEmployee({ emp_id: empId, full_name: fullName, password });
+    setAuthFeedback(`สมัครสมาชิก ${empId} สำเร็จ กรุณาเข้าสู่ระบบ`, "success");
+    registerForm.reset();
+    setTimeout(() => {
+      switchAuthTab("login");
+      document.getElementById("loginEmpId").value = empId;
+    }, 600);
+  } catch {
+    setAuthFeedback("เชื่อมต่อฐานข้อมูลไม่ได้ กรุณาตรวจสอบ URL และ Key ของ Supabase", "error");
   }
-
-  users.push({ empId, fullName, password });
-  const saved = saveUsers(users);
-
-  if (!saved) {
-    setAuthFeedback("เบราว์เซอร์บล็อกการจัดเก็บข้อมูล (ลองออกจากโหมดไม่ระบุตัวตน)", "error");
-    return;
-  }
-
-  // สร้างพื้นที่เก็บข้อมูลเฉพาะเมื่อยังไม่มีประวัติเดิม เพื่อไม่ให้เขียนทับของเก่า
-  if (localStorage.getItem(getRecordsKey(empId)) === null) {
-    saveUserRecords(empId, []);
-  }
-
-  setAuthFeedback(`สมัครสมาชิก ${empId} สำเร็จ กรุณาเข้าสู่ระบบ`, "success");
-  registerForm.reset();
-  setTimeout(() => {
-    switchAuthTab("login");
-    document.getElementById("loginEmpId").value = empId;
-  }, 600);
 });
 
-loginForm.addEventListener("submit", (event) => {
+loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const empId = normalizeEmpId(document.getElementById("loginEmpId").value);
   const password = document.getElementById("loginPassword").value.trim();
 
-  const users = getUsers();
-  const matched = users.find(
-    (u) => normalizeEmpId(u.empId) === empId && String(u.password).trim() === password
-  );
-
-  if (!matched) {
-    const userExists = users.some((u) => normalizeEmpId(u.empId) === empId);
-    if (!userExists) {
-      setAuthFeedback("ไม่พบรหัสพนักงานนี้ในอุปกรณ์/เบราว์เซอร์นี้ กรุณาสมัครสมาชิกก่อน", "error");
-    } else {
-      setAuthFeedback("รหัสผ่านไม่ถูกต้อง", "error");
+  try {
+    const matched = await findEmployee(empId);
+    if (!matched) {
+      setAuthFeedback("ไม่พบรหัสพนักงานนี้ กรุณาสมัครสมาชิกก่อน", "error");
+      return;
     }
-    return;
-  }
+    if (String(matched.password).trim() !== password) {
+      setAuthFeedback("รหัสผ่านไม่ถูกต้อง", "error");
+      return;
+    }
 
-  const sessionUser = { empId: normalizeEmpId(matched.empId), fullName: matched.fullName };
-  setCurrentUser(sessionUser);
-  showApp(sessionUser);
+    const sessionUser = { empId: normalizeEmpId(matched.emp_id), fullName: matched.full_name };
+    setCurrentUser(sessionUser);
+    showApp(sessionUser);
+  } catch {
+    setAuthFeedback("เข้าสู่ระบบไม่สำเร็จ กรุณาตรวจสอบการเชื่อมต่อฐานข้อมูล", "error");
+  }
 });
 
 logoutBtn.addEventListener("click", () => {
@@ -371,7 +456,7 @@ startCameraBtn.addEventListener("click", startCamera);
 captureFaceBtn.addEventListener("click", verifyFaceFromCamera);
 stopCameraBtn.addEventListener("click", stopCamera);
 
-checkInBtn.addEventListener("click", () => {
+checkInBtn.addEventListener("click", async () => {
   if (!faceVerifiedForCheckIn) {
     setActionFeedback("ต้องสแกนหน้าให้ผ่านก่อนลงเวลาเข้างาน", "is-error");
     return;
@@ -380,7 +465,7 @@ checkInBtn.addEventListener("click", () => {
   const timeText = `${formatTimeShort(now)} น.`;
   const late = isLateCheckIn(now);
 
-  addRecord({
+  await addRecord({
     date: formatIsoDate(now),
     type: "เข้างาน",
     detail: `${timeText} (สแกนหน้า)`,
@@ -395,10 +480,10 @@ checkInBtn.addEventListener("click", () => {
   );
 });
 
-checkOutBtn.addEventListener("click", () => {
+checkOutBtn.addEventListener("click", async () => {
   const now = new Date();
   const timeText = `${formatTimeShort(now)} น.`;
-  addRecord({
+  await addRecord({
     date: formatIsoDate(now),
     type: "ออกงาน",
     detail: timeText,
@@ -408,14 +493,14 @@ checkOutBtn.addEventListener("click", () => {
   setActionFeedback(`บันทึกออกงานแล้ว (${timeText})`, "is-success");
 });
 
-leaveForm.addEventListener("submit", (event) => {
+leaveForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const leaveType = document.getElementById("leaveType").value;
   const leaveDate = document.getElementById("leaveDate").value;
   const leaveReason = document.getElementById("leaveReason").value.trim();
   if (!leaveType || !leaveDate || !leaveReason) return;
 
-  addRecord({
+  await addRecord({
     date: leaveDate,
     type: leaveType,
     detail: leaveReason,
