@@ -44,29 +44,63 @@ let cameraStream = null;
 let faceVerifiedForCheckIn = false;
 let deferredInstallPrompt = null;
 
+// ฟังก์ชันอ่าน/เขียน localStorage แบบปลอดภัย
+function readStorage(key, fallbackValue) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallbackValue;
+    const parsed = JSON.parse(raw);
+    return parsed !== null ? parsed : fallbackValue;
+  } catch {
+    return fallbackValue;
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getUsers() {
-  return JSON.parse(localStorage.getItem(STORAGE_KEYS.users) || "[]");
+  const users = readStorage(STORAGE_KEYS.users, []);
+  return Array.isArray(users) ? users : [];
 }
+
 function saveUsers(users) {
-  localStorage.setItem(STORAGE_KEYS.users, JSON.stringify(users));
+  return writeStorage(STORAGE_KEYS.users, users);
 }
+
 function getCurrentUser() {
-  return JSON.parse(localStorage.getItem(STORAGE_KEYS.session) || "null");
+  return readStorage(STORAGE_KEYS.session, null);
 }
+
 function setCurrentUser(user) {
-  localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(user));
+  return writeStorage(STORAGE_KEYS.session, user);
 }
+
 function clearCurrentUser() {
   localStorage.removeItem(STORAGE_KEYS.session);
 }
+
+function normalizeEmpId(empId) {
+  return String(empId || "").trim().toUpperCase();
+}
+
 function getRecordsKey(empId) {
-  return `${STORAGE_KEYS.recordsPrefix}${empId}`;
+  return `${STORAGE_KEYS.recordsPrefix}${normalizeEmpId(empId)}`;
 }
+
 function getUserRecords(empId) {
-  return JSON.parse(localStorage.getItem(getRecordsKey(empId)) || "[]");
+  const records = readStorage(getRecordsKey(empId), []);
+  return Array.isArray(records) ? records : [];
 }
+
 function saveUserRecords(empId, records) {
-  localStorage.setItem(getRecordsKey(empId), JSON.stringify(records));
+  return writeStorage(getRecordsKey(empId), records);
 }
 
 function setAuthFeedback(message, type) {
@@ -267,21 +301,35 @@ tabRegister.addEventListener("click", () => switchAuthTab("register"));
 
 registerForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  const empId = document.getElementById("regEmpId").value.trim().toUpperCase();
+  const empId = normalizeEmpId(document.getElementById("regEmpId").value);
   const fullName = document.getElementById("regFullName").value.trim();
-  const password = document.getElementById("regPassword").value;
+  const password = document.getElementById("regPassword").value.trim();
+
+  if (!empId || !fullName || !password) {
+    setAuthFeedback("กรุณากรอกข้อมูลให้ครบทุกช่อง", "error");
+    return;
+  }
 
   const users = getUsers();
-  if (users.some((u) => u.empId === empId)) {
-    setAuthFeedback("รหัสพนักงานนี้ถูกใช้งานแล้ว", "error");
+  if (users.some((u) => normalizeEmpId(u.empId) === empId)) {
+    setAuthFeedback("รหัสพนักงานนี้ถูกใช้งานแล้วในอุปกรณ์นี้", "error");
     return;
   }
 
   users.push({ empId, fullName, password });
-  saveUsers(users);
-  saveUserRecords(empId, []);
+  const saved = saveUsers(users);
 
-  setAuthFeedback("สมัครสมาชิกสำเร็จ กรุณาเข้าสู่ระบบ", "success");
+  if (!saved) {
+    setAuthFeedback("เบราว์เซอร์บล็อกการจัดเก็บข้อมูล (ลองออกจากโหมดไม่ระบุตัวตน)", "error");
+    return;
+  }
+
+  // สร้างพื้นที่เก็บข้อมูลเฉพาะเมื่อยังไม่มีประวัติเดิม เพื่อไม่ให้เขียนทับของเก่า
+  if (localStorage.getItem(getRecordsKey(empId)) === null) {
+    saveUserRecords(empId, []);
+  }
+
+  setAuthFeedback(`สมัครสมาชิก ${empId} สำเร็จ กรุณาเข้าสู่ระบบ`, "success");
   registerForm.reset();
   setTimeout(() => {
     switchAuthTab("login");
@@ -291,17 +339,27 @@ registerForm.addEventListener("submit", (event) => {
 
 loginForm.addEventListener("submit", (event) => {
   event.preventDefault();
-  const empId = document.getElementById("loginEmpId").value.trim().toUpperCase();
-  const password = document.getElementById("loginPassword").value;
-  const matched = getUsers().find((u) => u.empId === empId && u.password === password);
+  const empId = normalizeEmpId(document.getElementById("loginEmpId").value);
+  const password = document.getElementById("loginPassword").value.trim();
+
+  const users = getUsers();
+  const matched = users.find(
+    (u) => normalizeEmpId(u.empId) === empId && String(u.password).trim() === password
+  );
 
   if (!matched) {
-    setAuthFeedback("รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง", "error");
+    const userExists = users.some((u) => normalizeEmpId(u.empId) === empId);
+    if (!userExists) {
+      setAuthFeedback("ไม่พบรหัสพนักงานนี้ในอุปกรณ์/เบราว์เซอร์นี้ กรุณาสมัครสมาชิกก่อน", "error");
+    } else {
+      setAuthFeedback("รหัสผ่านไม่ถูกต้อง", "error");
+    }
     return;
   }
 
-  setCurrentUser({ empId: matched.empId, fullName: matched.fullName });
-  showApp({ empId: matched.empId, fullName: matched.fullName });
+  const sessionUser = { empId: normalizeEmpId(matched.empId), fullName: matched.fullName };
+  setCurrentUser(sessionUser);
+  showApp(sessionUser);
 });
 
 logoutBtn.addEventListener("click", () => {
@@ -389,5 +447,8 @@ if ("serviceWorker" in navigator) {
 }
 
 const activeUser = getCurrentUser();
-if (activeUser) showApp(activeUser);
-else showAuth();
+if (activeUser && activeUser.empId) {
+  showApp(activeUser);
+} else {
+  showAuth();
+}
