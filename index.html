@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2563eb" />
+  <title>ระบบบันทึกเวลาเข้า-ออกของพนักงานและวันหยุด</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- หน้าเข้าสู่ระบบ / สมัครสมาชิก -->
+  <section id="authView" class="auth-wrapper">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <span class="brand-badge">HR</span>
+        <h1>Time &amp; Leave System</h1>
+        <p class="subtitle">ระบบบันทึกเวลาเข้า-ออกของพนักงานและวันหยุด</p>
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" id="tabLogin" class="tab-btn active" role="tab" aria-selected="true">เข้าสู่ระบบ</button>
+        <button type="button" id="tabRegister" class="tab-btn" role="tab" aria-selected="false">สมัครสมาชิก</button>
+      </div>
+
+      <form id="loginForm" class="auth-form">
+        <div class="form-group">
+          <label for="loginEmpId">รหัสพนักงาน</label>
+          <input type="text" id="loginEmpId" required />
+        </div>
+        <div class="form-group">
+          <label for="loginPassword">รหัสผ่าน</label>
+          <input type="password" id="loginPassword" required />
+        </div>
+        <button type="submit" class="btn btn-primary btn-full">เข้าสู่ระบบ</button>
+      </form>
+
+      <form id="registerForm" class="auth-form hidden">
+        <div class="form-group">
+          <label for="regEmpId">รหัสพนักงาน</label>
+          <input type="text" id="regEmpId" required />
+        </div>
+        <div class="form-group">
+          <label for="regFullName">ชื่อ-นามสกุล</label>
+          <input type="text" id="regFullName" required />
+        </div>
+        <div class="form-group">
+          <label for="regPassword">รหัสผ่าน</label>
+          <input type="password" id="regPassword" minlength="4" required />
+        </div>
+        <button type="submit" class="btn btn-accent btn-full">สมัครสมาชิก</button>
+      </form>
+
+      <p id="authFeedback" class="feedback hidden" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <!-- หน้าหลักของระบบ -->
+  <div id="appView" class="hidden">
+    <header class="navbar">
+      <div class="brand">
+        <span class="brand-badge">HR</span>
+        <div>
+          <h1>Time &amp; Leave System</h1>
+          <p class="subtitle">ระบบบันทึกเวลาเข้า-ออกและวันหยุด</p>
+        </div>
+      </div>
+
+      <div class="navbar-right">
+        <div class="employee-info" aria-label="ข้อมูลพนักงาน">
+          <span id="displayEmployeeName" class="employee-name"></span>
+          <span id="displayEmployeeId" class="employee-id"></span>
+        </div>
+        <button type="button" id="installBtn" class="btn btn-primary hidden">ติดตั้งแอป</button>
+        <button type="button" id="logoutBtn" class="btn btn-outline">ออกจากระบบ</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="grid-top">
+        <article class="card clock-card">
+          <div class="card-header">
+            <h2>บันทึกเวลาทำงาน</h2>
+            <span class="shift-tag">เข้างานปกติ 08:30</span>
+          </div>
+
+          <div class="clock-box">
+            <p id="currentDate" class="date-text"></p>
+            <p id="liveClock" class="clock-text">--:--:--</p>
+          </div>
+
+          <!-- กล้องสแกนหน้าก่อนลงเวลาเข้างาน -->
+          <div class="camera-box">
+            <div class="camera-header">
+              <span class="camera-title">ยืนยันตัวตนด้วยกล้อง (เข้างาน)</span>
+              <span id="faceStatus" class="face-status">ยังไม่สแกน</span>
+            </div>
+            <video id="cameraVideo" class="camera-preview hidden" playsinline muted></video>
+            <canvas id="captureCanvas" class="hidden"></canvas>
+            <div class="camera-actions">
+              <button type="button" id="startCameraBtn" class="btn btn-outline">เปิดกล้องสแกนหน้า</button>
+              <button type="button" id="captureFaceBtn" class="btn btn-accent" disabled>ยืนยันใบหน้า</button>
+              <button type="button" id="stopCameraBtn" class="btn btn-secondary" disabled>ปิดกล้อง</button>
+            </div>
+          </div>
+
+          <div class="action-buttons">
+            <button type="button" id="checkInBtn" class="btn btn-primary" disabled>ลงเวลาเข้างาน</button>
+            <button type="button" id="checkOutBtn" class="btn btn-secondary">ลงเวลาออกงาน</button>
+          </div>
+
+          <p id="actionFeedback" class="feedback" role="status" aria-live="polite">
+            กรุณาสแกนหน้าก่อนกดลงเวลาเข้างาน
+          </p>
+          <p class="policy-note">* พนักงานไม่สามารถแก้ไขหรือลบเวลาที่บันทึกแล้ว</p>
+        </article>
+
+        <article class="card leave-card">
+          <div class="card-header">
+            <h2>แจ้งวันหยุด / ลางาน</h2>
+            <span class="shift-tag">เฉพาะบัญชีของคุณ</span>
+          </div>
+
+          <form id="leaveForm" class="leave-form">
+            <div class="form-group">
+              <label for="leaveType">ประเภทการลา</label>
+              <select id="leaveType" name="leaveType" required>
+                <option value="">-- เลือกประเภทการลา --</option>
+                <option value="ลาป่วย">ลาป่วย</option>
+                <option value="ลากิจ">ลากิจ</option>
+                <option value="ลาพักร้อน">ลาพักร้อน</option>
+              </select>
+            </div>
+
+            <div class="form-group">
+              <label for="leaveDate">วันที่ต้องการหยุด</label>
+              <input type="date" id="leaveDate" name="leaveDate" required />
+            </div>
+
+            <div class="form-group">
+              <label for="leaveReason">เหตุผลการลา</label>
+              <textarea id="leaveReason" name="leaveReason" rows="3" required></textarea>
+            </div>
+
+            <button type="submit" class="btn btn-accent btn-full">ส่งคำขอวันหยุด</button>
+          </form>
+        </article>
+      </section>
+
+      <section class="card history-card">
+        <div class="card-header">
+          <h2>ประวัติการลงเวลาและวันหยุดของคุณ</h2>
+          <span id="recordCount" class="record-count">0 รายการ</span>
+        </div>
+
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>วันที่</th>
+                <th>ประเภท</th>
+                <th>รายละเอียด / เวลา</th>
+                <th>สถานะ</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody"></tbody>
+          </table>
+          <p id="emptyState" class="empty-state">ยังไม่มีประวัติการลงเวลาหรือวันหยุด</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
